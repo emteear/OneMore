@@ -1,0 +1,18 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "shy-butterfly-1b9b",
+	"main": "index.js",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": true,
+	"observability": {
+		"enabled": false
+	},
+	"kv_namespaces": [
+		{
+			"binding": "BACKUPS",
+			"id": "b1effb35e2ea4127b5a5d8dd22ec02d4",
+			"remote": true
+		}
+	]
+	// Before enabling uploads, add the BACKUPS KV binding as described in README.md.
+}
