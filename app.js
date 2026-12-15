@@ -4,6 +4,7 @@ import {
   activitiesInScope, groupChartAmounts,
 } from "./model.js";
 import { emojiLabel, searchEmoji } from "./emoji.js";
+import { BACKUP_SETTINGS_KEY, BackupError, createAutoBackup, parseBackupUrl, validBackupKey } from "./auto-backup.js";
 
 const paths = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -57,6 +58,35 @@ let restoreFocus = null;
 let installPrompt = null;
 let toastTimer;
 let renderedDay;
+let backupConfig = null;
+let backupStatus = "Off";
+const autoBackup = createAutoBackup({
+  readSnapshot() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved === null ? null : JSON.stringify({
+        ...parseBackup(saved), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      });
+    } catch {
+      throw new BackupError("Couldn’t read the data on this device. The remote backup hasn’t been changed.");
+    }
+  },
+  onStatus(message) {
+    backupStatus = message;
+    for (const node of dialog.querySelectorAll("[data-backup-status]")) node.textContent = message;
+  },
+});
+
+function refreshBackupConfig() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(BACKUP_SETTINGS_KEY));
+    const url = parseBackupUrl(saved?.url);
+    backupConfig = url && validBackupKey.test(saved.token) ? { url, token: saved.token } : null;
+  } catch {
+    backupConfig = null;
+  }
+  autoBackup.configure(backupConfig);
+}
 
 function readState() {
   const saved = localStorage.getItem(STORAGE_KEY);
@@ -79,7 +109,6 @@ function save(change, replacement) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     state = next;
     readError = "";
-    return true;
   } catch {
     const message = "Couldn’t save your changes. Check whether browser storage is available and has free space.";
     const error = dialog.open && dialog.querySelector(".form-error");
@@ -87,6 +116,8 @@ function save(change, replacement) {
     else showToast(message);
     return false;
   }
+  autoBackup.queue();
+  return true;
 }
 
 function newId() {
@@ -455,10 +486,34 @@ function openSettings() {
     <div class="settings-list">
       <button type="button" class="setting-row" data-action="edit-groups">${glyph("grid")}<span><strong>Activity groups</strong><small>Name the groups associated with each colour.</small></span>${glyph("right")}</button>
       <button type="button" class="setting-row" data-action="download" ${readError ? "disabled" : ""}>${glyph("download")}<span><strong>Download backup</strong><small>Save all groups, activities, and entries as one JSON file.</small></span>${glyph("right")}</button>
+      <button type="button" class="setting-row" data-action="auto-backup">${glyph("upload")}<span><strong>Automatic backup</strong><small data-backup-status>${html(backupStatus)}</small></span>${glyph("right")}</button>
       <label class="setting-row file-setting">${glyph("upload")}<span><strong>Restore from backup</strong><small>Choose a backup file and review it before replacing data.</small></span>${glyph("right")}
         <input id="backup-file" class="sr-only" type="file" accept=".json,application/json" aria-label="Restore from backup"></label>
       ${installed ? "" : `<button type="button" class="setting-row" data-action="install">${glyph("phone")}<span><strong>Install OneMore</strong><small>Add OneMore to your home screen for easy access.</small></span>${glyph("right")}</button>`}
     </div>${fieldError}<p class="form-status" role="status"></p>`);
+}
+
+function openAutoBackup() {
+  const back = '<button type="button" class="button secondary" data-action="back-from-backup">Back</button>';
+  showDialog("Automatic backup", `<div id="auto-backup-panel">${backupConfig ? `
+    <p class="dialog-intro">OneMore backs up this browser’s data to ${html(new URL(backupConfig.url).hostname)} while the app is open. It won’t import remote changes.</p>
+    <p class="form-status" role="status" data-backup-status>${html(backupStatus)}</p>
+    <p class="form-status" role="status" data-cloud-download></p>
+    ${fieldError}<div class="dialog-actions">
+      <button type="button" class="button quiet" data-action="disable-backup">Turn off</button>
+      ${back}
+      <button type="button" class="button secondary" data-action="download-cloud-backup">Download cloud copy</button>
+      <button type="button" class="button primary" data-action="backup-now">Back up now</button>
+    </div>` : `
+    <p class="dialog-intro">Enter the address and upload key for your OneMore backup Worker. Use a separate Worker and storage namespace for each browser you want to back up.</p>
+    <p class="dialog-intro">The upload key stays in this browser. Connect ChatGPT to the separate MCP address, not the upload endpoint.</p>
+    <form id="auto-backup-form">
+      <label>Backup Worker URL<input name="url" type="url" placeholder="https://onemore.your-name.workers.dev" required data-initial></label>
+      <label>Upload key<input name="token" type="password" autocomplete="off" required></label>
+      ${fieldError}<div class="dialog-actions">${back}
+        <button type="submit" class="button primary">Enable backup</button>
+      </div>
+    </form>`}</div>`);
 }
 
 function openGroupSettings() {
@@ -522,21 +577,54 @@ function logActivity(activityId, manualEntry) {
   });
 }
 
+function saveBackupFile(snapshot) {
+  const backup = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(backup);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `onemore-${localInput(new Date()).split("T")[0]}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function downloadBackup() {
   try {
-    const backup = new Blob([JSON.stringify(readState(), null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(backup);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `onemore-${localInput(new Date()).split("T")[0]}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveBackupFile(readState());
     dialog.querySelector(".form-error").textContent = "";
     dialog.querySelector(".form-status").textContent = "Backup saved to your browser’s downloads.";
   } catch {
     dialog.querySelector(".form-error").textContent = "Couldn’t read the saved data to make a backup.";
+  }
+}
+
+async function downloadCloudBackup(button) {
+  const config = backupConfig;
+  if (!config) return;
+  button.disabled = true;
+  dialog.querySelector(".form-error").textContent = "";
+  const status = dialog.querySelector("[data-cloud-download]");
+  status.textContent = "Downloading…";
+  try {
+    const response = await fetch(config.url, {
+      headers: { Authorization: `Bearer ${config.token}` },
+      cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(20_000),
+    });
+    if (response.status === 404) throw new BackupError("No cloud backup was found yet.");
+    if (!response.ok) throw new Error();
+    const snapshot = parseBackup(await response.text());
+    if (!button.isConnected || !dialog.open || config !== backupConfig) return;
+    saveBackupFile(snapshot);
+    status.textContent = "Cloud copy saved to your browser’s downloads.";
+  } catch (error) {
+    if (button.isConnected && dialog.open) {
+      status.textContent = "";
+      dialog.querySelector(".form-error").textContent = error instanceof BackupError
+        ? error.message : "Couldn’t download the cloud copy. Check the connection and upload key.";
+    }
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -579,6 +667,22 @@ document.addEventListener("click", async (event) => {
     dialog.querySelector("[data-action='edit-groups']").focus();
   }
   if (action === "download") downloadBackup();
+  if (action === "auto-backup") openAutoBackup();
+  if (action === "back-from-backup") {
+    openSettings();
+    dialog.querySelector("[data-action='auto-backup']").focus();
+  }
+  if (action === "backup-now") autoBackup.queue({ manual: true, immediate: true });
+  if (action === "download-cloud-backup") await downloadCloudBackup(button);
+  if (action === "disable-backup") {
+    try {
+      localStorage.removeItem(BACKUP_SETTINGS_KEY);
+      refreshBackupConfig();
+      openAutoBackup();
+    } catch {
+      dialog.querySelector(".form-error").textContent = "Couldn’t remove the backup settings from this browser.";
+    }
+  }
   if (action === "install") {
     if (installPrompt) {
       const prompt = installPrompt;
@@ -630,6 +734,22 @@ dialog.addEventListener("submit", (event) => {
   const form = event.target;
   const data = new FormData(form);
   const error = form.querySelector(".form-error");
+  if (form.id === "auto-backup-form") {
+    const url = parseBackupUrl(data.get("url").trim());
+    const token = data.get("token").trim();
+    if (!url || !validBackupKey.test(token)) {
+      error.textContent = "Enter the Worker URL and its 64-character hexadecimal upload key.";
+      return;
+    }
+    try {
+      localStorage.setItem(BACKUP_SETTINGS_KEY, JSON.stringify({ url, token }));
+      refreshBackupConfig();
+      openAutoBackup();
+    } catch {
+      error.textContent = "Couldn’t save the backup settings in this browser.";
+    }
+    return;
+  }
   if (form.id === "groups-form") {
     const edits = [];
     for (const color of palette) {
@@ -719,11 +839,17 @@ document.querySelector(".skip-link").addEventListener("click", (event) => {
 });
 window.addEventListener("hashchange", () => render({ focusMain: true }));
 window.addEventListener("storage", (event) => {
+  if (event.key === null || event.key === BACKUP_SETTINGS_KEY) {
+    refreshBackupConfig();
+    if (dialog.open && dialog.querySelector("#auto-backup-panel")) openAutoBackup();
+  }
   if (event.key !== null && event.key !== STORAGE_KEY) return;
   const focusKey = document.activeElement.dataset.focus;
   refreshState();
   render({ focusKey: dialog.open ? undefined : focusKey });
+  autoBackup.queue();
 });
+window.addEventListener("online", autoBackup.resume);
 window.addEventListener("beforeinstallprompt", (event) => {
   event.preventDefault();
   installPrompt = event;
@@ -733,10 +859,14 @@ window.addEventListener("appinstalled", () => { installPrompt = null; });
 function refreshDay() {
   if (renderedDay !== +periodBounds("day")[0]) render({ focusKey: dialog.open ? undefined : document.activeElement.dataset.focus });
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDay(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshDay();
+  autoBackup.resume();
+});
 setInterval(refreshDay, 30000);
 
 refreshState();
+refreshBackupConfig();
 render();
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch((error) => console.warn("OneMore offline setup failed:", error));

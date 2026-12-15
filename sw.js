@@ -1,8 +1,8 @@
 // Bump this version whenever a file in the app shell changes.
 const prefix = `onemore:${self.registration.scope}:`;
-const version = `${prefix}v7`;
+const version = `${prefix}v9`;
 const shell = [
-  "./index.html", "./styles.css", "./app.js", "./model.js", "./emoji.js", "./emoji-data.js",
+  "./index.html", "./styles.css", "./app.js", "./model.js", "./emoji.js", "./emoji-data.js", "./auto-backup.js",
   "./icon.svg", "./manifest.webmanifest", "./THIRD-PARTY-NOTICES.txt",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/icon-maskable-512.png", "./icons/apple-touch-icon.png",
 ];

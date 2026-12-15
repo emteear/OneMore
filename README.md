@@ -11,6 +11,35 @@ OneMore is a mobile-first activity tracker built with vanilla HTML, CSS, and Jav
 
 Dates and goals use the device’s local time zone, weeks begin on Monday, and goals reset at the start of the next calendar period. Data is stored in this browser profile on this site; Chrome sign-in does **not** sync it between devices. Clearing site data removes entries, so keep a backup.
 
+## Automatic backup (optional)
+
+OneMore saves locally first and uploads a copy to your Cloudflare Worker while the app is open. If you close it before the upload completes, reopen it when online. This is not device sync: use a separate Worker and KV namespace for each browser you back up. You can download the full cloud copy from **Automatic backup** and restore it from **App settings**.
+
+### Test ChatGPT with no tracker data
+
+1. In `worker/wrangler.jsonc`, set `name` to the name of the Cloudflare Worker you intend to deploy. The default `onemore-probe` replaces an existing Worker with that name in your account.
+2. From the repository root, run:
+
+   ```sh
+   cd worker
+   npm ci
+   npx wrangler login
+   npm run deploy
+   ```
+
+3. Generate a random read key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Run `npx wrangler secret put MCP_READ_KEY` and paste it at the prompt.
+4. In ChatGPT, open **Plugins → + → Add custom MCP server**. Use **None** for authentication and enter `https://YOUR-WORKER.workers.dev/YOUR-READ-KEY/mcp`, using the full hostname printed by Wrangler and the key from step 3. Treat this URL as a password: anyone with the full URL can read activity through MCP. Don't put it in a chat message or publish the plugin.
+5. Install the plugin, select it with `@` in a new chat, and ask it to call `get_activity` and report `connectionProbe`. It should return `mcp-orchid-51283`. No backups can be uploaded yet.
+
+### Enable real backups
+
+1. In `worker/`, run `npx wrangler kv namespace create BACKUPS`. Copy the printed `kv_namespaces` binding (name `BACKUPS` and namespace ID) into `wrangler.jsonc`, then run `npm run deploy`.
+2. Generate **a different** random key using the command above. Run `npx wrangler secret put BACKUP_WRITE_KEY` and paste this second key at the prompt.
+3. Publish the updated OneMore files to the same site you already use. Close and reopen OneMore after the service worker updates. Go to the gear → **Automatic backup** and enter your Worker’s base URL and the **upload** key. Select **Enable backup**. The app does not need the MCP read key, and neither key is included in backup files.
+4. Once OneMore says the backup is up to date, ask ChatGPT to use `get_activity` for a month such as `2026-12`. Results use the backup’s time zone, with up to 100 entries per page. KV updates can take about a minute to appear at a different location.
+
+Turning off automatic backup stops future uploads; it doesn’t delete the cloud copy. The Worker stores the latest copy only. Its tests run with `npm test` from `worker/` after `npm ci`.
+
 ## Run locally
 
 ```sh
