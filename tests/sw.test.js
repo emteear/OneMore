@@ -10,13 +10,16 @@ function worker(scope) {
   const files = new Map();
   const foreignCache = "onemore:https://example.test/unrelated/:v1";
   const oldCache = `onemore:${scope}:v1`;
+  const legacyCache = `daymark:${scope}:v5`;
   const deleted = []; 
   let claimed = false;
+  let skippedWaiting = false;
   runInNewContext(source, {
     self: {
       registration: { scope },
       addEventListener: (type, handler) => listeners.set(type, handler),
       clients: { claim: async () => { claimed = true; } },
+      skipWaiting: async () => { skippedWaiting = true; },
     },
     URL, Request,
     fetch: async () => { throw new Error("offline"); },
@@ -25,12 +28,12 @@ function worker(scope) {
         addAll: async (requests) => { for (const { url } of requests) files.set(url, `cached ${url}`); },
         match: async (url) => files.get(url),
       }),
-      keys: async () => [oldCache, foreignCache],
+      keys: async () => [oldCache, legacyCache, foreignCache],
       delete: async (key) => { deleted.push(key); },
     },
   });
   return {
-    files, deleted, oldCache, claimed: () => claimed,
+    files, deleted, oldCache, legacyCache, claimed: () => claimed, skippedWaiting: () => skippedWaiting,
     lifecycle: (type) => new Promise((resolve) => listeners.get(type)({ waitUntil: resolve })),
     request: (url, mode = "navigate", method = "GET") => {
       let response;
@@ -45,8 +48,9 @@ for (const scope of ["https://example.test/", "https://example.test/track/"]) {
     const sw = worker(scope);
     await sw.lifecycle("install");
     await sw.lifecycle("activate");
+    assert.ok(sw.skippedWaiting());
     assert.ok(sw.claimed());
-    assert.deepEqual(sw.deleted, [sw.oldCache]);
+    assert.deepEqual(sw.deleted, [sw.oldCache, sw.legacyCache]);
     assert.ok(sw.files.has(`${scope}manifest.webmanifest`));
     assert.ok(sw.files.has(`${scope}icons/icon-512.png`));
     const cachedPage = `cached ${scope}index.html`;

@@ -1,6 +1,7 @@
 // Bump this version whenever a file in the app shell changes.
 const prefix = `onemore:${self.registration.scope}:`;
-const version = `${prefix}v9`;
+const legacyPrefix = `daymark:${self.registration.scope}:`;
+const version = `${prefix}v21`;
 const shell = [
   "./index.html", "./styles.css", "./app.js", "./model.js", "./emoji.js", "./emoji-data.js", "./auto-backup.js",
   "./icon.svg", "./manifest.webmanifest", "./THIRD-PARTY-NOTICES.txt",
@@ -11,15 +12,17 @@ const index = new URL("./index.html", scope).href;
 const assets = new Set(shell.map((path) => new URL(path, scope).href));
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(version).then((cache) =>
-    cache.addAll(shell.map((path) => new Request(new URL(path, scope), { cache: "reload" })))),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(version);
+    await cache.addAll(shell.map((path) => new Request(new URL(path, scope), { cache: "reload" })));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith(prefix) && key !== version).map((key) => caches.delete(key)));
+    await Promise.all(keys.filter((key) => key !== version && (key.startsWith(prefix) || key.startsWith(legacyPrefix))).map((key) => caches.delete(key)));
     await self.clients.claim();
   })());
 });

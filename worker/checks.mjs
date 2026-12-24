@@ -3,7 +3,7 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { uploadWorker } from "../auto-backup.js";
-import worker from "./index.js";
+import worker, { activityStats } from "./index.js";
 
 const origin = "https://onemore.example.com";
 const readKey = "a".repeat(64);
@@ -19,6 +19,12 @@ const snapshot = {
     { id: "start", activityId: "water", amount: 2, at: Date.parse("2026-12-01T08:00:00Z") },
     { id: "last", activityId: "water", amount: 3, at: Date.parse("2027-01-01T07:59:59Z") },
     { id: "next", activityId: "water", amount: 4, at: Date.parse("2027-01-01T08:00:00Z") },
+  ],
+  notes: [
+    { id: "november", date: "2026-11-30", text: "Previous month", at: Date.parse("2026-11-30T20:00:00Z") },
+    { id: "day", date: "2026-12-07", text: "Skipping day due to plague", at: Date.parse("2026-12-07T20:00:00Z") },
+    { id: "water-note", activityId: "water", date: "2026-12-07", text: "Upped target as getting too easy", at: Date.parse("2026-12-07T21:00:00Z") },
+    { id: "january", date: "2027-01-01", text: "Next month", at: Date.parse("2027-01-01T20:00:00Z") },
   ],
 };
 
@@ -45,10 +51,13 @@ test("the MCP client can discover a read-only tool and run the connection probe 
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/${readKey}/mcp`), { fetch: request }));
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name), ["get_activity"]);
+    assert.deepEqual(tools.map(({ name }) => name), ["get_activity", "get_activity_stats"]);
     assert.equal(tools[0].annotations.readOnlyHint, true);
+    assert.equal(tools[1].annotations.readOnlyHint, true);
     const result = await client.callTool({ name: "get_activity", arguments: {} });
     assert.equal(result.structuredContent.connectionProbe, "mcp-orchid-51283");
+    const stats = await client.callTool({ name: "get_activity_stats", arguments: {} });
+    assert.equal(stats.structuredContent.connectionProbe, "mcp-orchid-51283");
   } finally {
     await client.close();
   }
@@ -72,12 +81,42 @@ test("OneMore can retrieve a restorable backup and MCP can read a paged month in
     assert.equal(page.nextOffset, 1);
     assert.equal(page.entries[0].id, "start");
     assert.equal(page.entries[0].group, "Wellness");
+    assert.deepEqual(page.notes.map(({ id }) => id), ["day", "water-note"]);
+    assert.equal(page.notes[0].text, "Skipping day due to plague");
+    assert.equal(page.notes[1].activity, "Water");
     const last = await callPage(page.nextOffset);
     assert.equal(last.entries[0].id, "last");
     assert.equal(last.nextOffset, null);
+    assert.deepEqual(last.notes.map(({ id }) => id), ["day", "water-note"]);
+    const stats = (await client.callTool({ name: "get_activity_stats", arguments: {} })).structuredContent;
+    const expected = activityStats(snapshot);
+    assert.equal(stats.timeZone, "America/Los_Angeles");
+    assert.equal(stats.today, expected.today);
+    assert.deepEqual(stats.activities, expected.activities);
+    assert.equal(stats.activities[0].name, "Water");
+    assert.equal(stats.activities[0].group, "Wellness");
   } finally {
     await client.close();
   }
+});
+
+test("activity stats use the backup time zone and the same gap rules as the tiles", () => {
+  const now = new Date("2026-12-25T07:30:00Z");
+  const stats = activityStats({
+    ...snapshot,
+    activities: [
+      { id: "water", name: "Water", icon: "💧", color: "blue", step: 1, target: 8, period: "day", targetType: "goal", createdAt: Date.parse("2026-12-20T20:00:00Z") },
+      { id: "wine", name: "Wine", icon: "🍷", color: "rose", step: 1, target: 2, period: "day", targetType: "limit", createdAt: Date.parse("2026-12-20T20:00:00Z") },
+    ],
+    logs: [{ id: "water-log", activityId: "water", amount: 8, at: Date.parse("2026-12-24T07:30:00Z") }],
+  }, now);
+  assert.equal(stats.today, "2026-12-24");
+  assert.deepEqual(stats.activities.map(({ id, gapDays, longestGapDays, badge, amount, status }) => (
+    { id, gapDays, longestGapDays, badge, amount, status }
+  )), [
+    { id: "water", gapDays: 0, longestGapDays: 3, badge: null, amount: 0, status: "in-progress" },
+    { id: "wine", gapDays: 5, longestGapDays: 5, badge: null, amount: 0, status: "under" },
+  ]);
 });
 
 test("read and write use separate keys, CORS permits browser uploads, and invalid backups are not stored", async () => {

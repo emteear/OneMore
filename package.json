@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
+    "dev": "node scripts/dev-server.mjs",
     "icons": "node scripts/generate-icons.mjs"
   }
 }

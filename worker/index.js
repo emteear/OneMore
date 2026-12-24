@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { groupName, parseBackup } from "../model.js";
+import { groupName, loggedWeekStreak, missedDayStreaks, parseBackup, periodBounds, targetStatus, totalsInRange } from "../model.js";
 
 const KEY = "latest";
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -74,7 +74,7 @@ function monthOf(formatter, timestamp) {
 }
 
 export function activityPage(snapshot, requestedMonth, limit, offset) {
-  const { groups, activities, logs, timeZone } = snapshot;
+  const { groups, activities, logs, notes = [], timeZone } = snapshot;
   const formatter = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit" });
   const month = requestedMonth ?? monthOf(formatter, Date.now());
   const start = Date.parse(`${month}-01T00:00:00Z`);
@@ -91,10 +91,56 @@ export function activityPage(snapshot, requestedMonth, limit, offset) {
     const activity = byId.get(activityId);
     return { id, activityId, activity: activity.name, group: groupName(groups, activity.color), amount, at: new Date(at).toISOString() };
   });
+  const monthNotes = notes.filter((note) => note.date.slice(0, 7) === month)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.at - b.at || a.id.localeCompare(b.id))
+    .map((note) => {
+      if (!note.activityId) return { id: note.id, date: note.date, text: note.text, at: new Date(note.at).toISOString() };
+      const activity = byId.get(note.activityId);
+      return {
+        id: note.id, activityId: note.activityId, activity: activity?.name, group: activity ? groupName(groups, activity.color) : undefined,
+        date: note.date, text: note.text, at: new Date(note.at).toISOString(),
+      };
+    });
   return {
     month, timeZone, totalEntries: matching.length, offset,
     nextOffset: offset + limit < matching.length ? offset + limit : null,
-    entries,
+    entries, notes: monthNotes,
+  };
+}
+
+function jsonAmount(value) {
+  return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value.toString();
+}
+
+function todayInZone(now, timeZone) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+export function activityStats(snapshot, now = new Date()) {
+  const { groups, activities, logs, timeZone } = snapshot;
+  return {
+    timeZone,
+    asOf: now.toISOString(),
+    today: todayInZone(now, timeZone),
+    activities: activities.map((activity) => {
+      const amount = totalsInRange(logs, ...periodBounds(activity.period, now, timeZone)).get(activity.id) ?? 0n;
+      const { current, longest } = missedDayStreaks(activity, logs, now, timeZone);
+      const targetType = activity.targetType ?? "goal";
+      return {
+        id: activity.id,
+        name: activity.name,
+        group: groupName(groups, activity.color),
+        targetType,
+        period: activity.period,
+        target: activity.target,
+        amount: jsonAmount(amount),
+        status: targetStatus({ ...activity, targetType }, amount),
+        gapDays: current,
+        longestGapDays: longest,
+        loggedWeeks: loggedWeekStreak(activity, logs, now, timeZone),
+        badge: current >= 7 ? (targetType === "limit" ? "star" : "frown") : null,
+      };
+    }),
   };
 }
 
@@ -103,7 +149,7 @@ async function mcp(request, env) {
   const server = new McpServer({ name: "OneMore", version: "1.0.0" });
   server.registerTool("get_activity", {
     title: "Read OneMore activity",
-    description: "Read activity entries for one calendar month in the backup's time zone. Follow nextOffset to read more pages of that month. Omit month for the current month.",
+    description: "Read activity entries and notes for one calendar month in the backup's time zone. Notes include day-level context and per-activity explanations. Follow nextOffset to read more pages of that month. Omit month for the current month.",
     inputSchema: {
       month: z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/).optional().describe("Calendar month, YYYY-MM"),
       limit: z.number().int().min(1).max(100).default(50),
@@ -113,6 +159,19 @@ async function mcp(request, env) {
   }, async ({ month, limit, offset }) => {
     const snapshot = await env.BACKUPS?.get(KEY, "json");
     const result = snapshot ? activityPage(snapshot, month, limit, offset) : {
+      status: "No activity backup yet",
+      connectionProbe: "mcp-orchid-51283",
+    };
+    return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+  });
+  server.registerTool("get_activity_stats", {
+    title: "Read OneMore activity stats",
+    description: "Read current card stats for every activity, computed now in the backup's time zone. A gap is a calendar day with nothing logged. For a goal, today is pending until the day ends unless something is already logged. For a limit, today with nothing logged counts as a gap. longestGapDays is the longest gap in the last 30 days, including today. loggedWeeks is the number of consecutive Monday weeks with at least one log. badge is frown or star when gapDays is 7 or more. amount and status are for the current day, week, or month.",
+    inputSchema: {},
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async () => {
+    const snapshot = await env.BACKUPS?.get(KEY, "json");
+    const result = snapshot ? activityStats(snapshot) : {
       status: "No activity backup yet",
       connectionProbe: "mcp-orchid-51283",
     };
