@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  emptyState, validActivity, parseBackup, periodBounds, totalsInRange, chartBuckets, chartSeries, parseLocalDateTime, targetStatus,
-  groupName, activitiesInScope, groupChartAmounts,
+  emptyState, validActivity, validNote, parseBackup, periodBounds, totalsInRange, chartBuckets, chartSeries, parseLocalDateTime, targetStatus,
+  groupName, activitiesInScope, groupChartAmounts, missedDayStreaks, loggedWeekStreak, localDate, isLocalDate, noteOnDate, notesInBucket,
 } from "../model.js";
 
 process.env.TZ = "America/New_York";
-const activity = { id: "water", name: "Water", icon: "💧", color: "blue", step: 1, target: 8, period: "day", targetType: "goal" };
+const activity = { id: "water", name: "Water", icon: "💧", color: "blue", step: 1, target: 8, period: "day", targetType: "goal", createdAt: +new Date(2026, 0, 1) };
 const log = (id, activityId, amount, at) => ({ id, activityId, amount, at: +at });
 const local = (year, month, day, hour = 0) => new Date(year, month - 1, day, hour);
 
@@ -16,7 +16,7 @@ test("validates activity settings, including both ends of the tap range", () => 
   for (const patch of [
     { step: 0 }, { step: 101 }, { step: 1.5 }, { step: "2" }, { target: 0 }, { target: 2.5 },
     { name: "" }, { name: "  " }, { period: "year" }, { icon: "missing" }, { color: "constructor" }, { color: {} },
-    { targetType: "constructor" }, { targetType: null },
+    { targetType: "constructor" }, { targetType: null }, { createdAt: "yesterday" }, { createdAt: 1.5 },
   ]) assert.equal(validActivity({ ...activity, ...patch }), false);
 });
 
@@ -27,18 +27,23 @@ test("backups round-trip exact amounts and timestamps, including activities with
     activities: [activity, { ...activity, id: "other", name: "Plants", color: "mint", step: 10, period: "week", targetType: "limit" },
       { ...activity, id: "alcohol", name: "Alcohol units", icon: "🍷", targetType: "limit" }],
     logs: [log("a", "water", 3, 1723010940123), log("b", "other", 12, 1723000000123)],
+    notes: [
+      { id: "day-note", date: "2026-12-07", text: "Skipping day due to plague", at: 1723010940123 },
+      { id: "water-note", activityId: "water", date: "2026-12-07", text: "Upped target as getting too easy", at: 1723010941123 },
+    ],
   };
   assert.deepEqual(parseBackup(JSON.stringify(backup)), backup);
   assert.deepEqual(parseBackup(JSON.stringify(emptyState())), emptyState());
 });
 
 test("legacy backups keep activities and entries and use defaults for groups and targets", () => {
-  const legacy = { ...activity, icon: "⏱️", targetType: undefined };
+  const legacy = { id: "water", name: "Water", icon: "⏱️", color: "blue", step: 1, target: 8, period: "day" };
   const entry = log("1", legacy.id, 4, 1723010940123);
   const restored = parseBackup(JSON.stringify({ version: 1, activities: [legacy], logs: [entry] }));
-  assert.deepEqual(restored.activities, [{ ...legacy, targetType: "goal" }]);
+  assert.deepEqual(restored.activities, [{ ...legacy, targetType: "goal", createdAt: entry.at }]);
   assert.deepEqual(restored.logs, [entry]);
   assert.deepEqual(restored.groups, {});
+  assert.deepEqual(restored.notes, []);
   assert.equal(groupName(restored.groups, legacy.color), "Blue");
   assert.equal(groupName({ blue: "Wellness" }, legacy.color), "Wellness");
 });
@@ -74,7 +79,29 @@ test("rejects malformed, unsupported, duplicate, or orphaned backup data", () =>
     { version: 1, activities: [], logs: [entry] },
     { version: 1, activities: [activity], logs: [{ ...entry, at: "yesterday" }] },
     { version: 1, activities: [activity], logs: [{ ...entry, amount: -1 }] },
+    { version: 1, activities: [activity], logs: [entry], notes: [{ id: "n", date: "2026-12-07", text: "  padded  ", at: 1 }] },
+    { version: 1, activities: [activity], logs: [entry], notes: [{ id: "n", activityId: "missing", date: "2026-12-07", text: "Gone", at: 1 }] },
+    { version: 1, activities: [activity], logs: [entry], notes: [
+      { id: "n1", date: "2026-12-07", text: "One", at: 1 },
+      { id: "n2", date: "2026-12-07", text: "Two", at: 2 },
+    ] },
   ]) assert.throws(() => parseBackup(JSON.stringify(payload)), /backup/i);
+});
+
+test("notes keep one day note and one activity note per local date", () => {
+  const dayNote = { id: "day", date: "2026-12-07", text: "Skipping day due to plague", at: 1 };
+  const activityNote = { id: "act", activityId: "water", date: "2026-12-07", text: "Upped target as getting too easy", at: 2 };
+  assert.ok(validNote(dayNote));
+  assert.ok(validNote(activityNote, new Set(["water"])));
+  assert.equal(validNote({ ...dayNote, text: "" }), false);
+  assert.equal(validNote({ ...dayNote, date: "2026-02-29" }), false);
+  assert.equal(isLocalDate("2026-12-07"), true);
+  assert.equal(localDate(local(2026, 12, 7, 23)), "2026-12-07");
+  const notes = [dayNote, activityNote, { ...activityNote, id: "other", activityId: "read", date: "2026-12-08" }];
+  assert.equal(noteOnDate(notes, "2026-12-07"), dayNote);
+  assert.equal(noteOnDate(notes, "2026-12-07", "water"), activityNote);
+  const bucket = { start: local(2026, 12, 7), end: local(2026, 12, 8) };
+  assert.deepEqual(notesInBucket(notes, bucket, ["water"]), [dayNote, activityNote]);
 });
 
 test("goals use local calendar days, Monday-based weeks and whole months", () => {
@@ -156,6 +183,69 @@ test("valid entry amounts sum exactly even beyond the safe integer range", () =>
   const expected = 9007199254740993n;
   assert.equal(totalsInRange(logs, ...periodBounds("day", now)).get("water"), expected);
   assert.equal(chartSeries(logs, ["water"], "7d", now).at(-1).total, expected);
+});
+
+test("goal miss streaks skip an unfinished today and ignore days that have any log", () => {
+  const now = local(2026, 12, 10, 15);
+  const water = { ...activity, createdAt: +local(2026, 12, 6) };
+  const logs = [
+    log("1", water.id, 8, local(2026, 12, 6)),
+    log("2", water.id, 8, local(2026, 12, 7)),
+    log("3", water.id, 3, local(2026, 12, 8)),
+  ];
+  assert.deepEqual(missedDayStreaks(water, logs, now), { current: 1, longest: 1 });
+  assert.deepEqual(missedDayStreaks(water, [...logs, log("4", water.id, 1, now)], now), { current: 0, longest: 1 });
+});
+
+test("limit miss streaks count days with nothing logged, including today", () => {
+  const now = local(2026, 12, 10, 15);
+  const drinks = { ...activity, id: "drinks", name: "Drinks", icon: "🍷", target: 2, targetType: "limit", createdAt: +local(2026, 12, 4) };
+  const logs = [
+    log("1", drinks.id, 2, local(2026, 12, 6)),
+    log("2", drinks.id, 1, local(2026, 12, 8)),
+  ];
+  assert.deepEqual(missedDayStreaks(drinks, logs, now), { current: 2, longest: 2 });
+  assert.deepEqual(missedDayStreaks(drinks, [...logs, log("3", drinks.id, 1, now)], now), { current: 0, longest: 2 });
+});
+
+test("longest missed streak looks only at the last 30 days and ignores days before the activity existed", () => {
+  const now = local(2026, 12, 31, 12);
+  const water = { ...activity, createdAt: +local(2026, 12, 10) };
+  const logs = [log("1", water.id, 8, local(2026, 12, 20))];
+  assert.deepEqual(missedDayStreaks(water, logs, now), { current: 10, longest: 10 });
+  const older = { ...activity, createdAt: +local(2026, 11, 1) };
+  const olderLogs = [log("2", older.id, 8, local(2026, 11, 20)), log("3", older.id, 8, local(2026, 12, 15))];
+  assert.equal(missedDayStreaks(older, olderLogs, now).longest, 15);
+});
+
+test("weekly activities still count missed calendar days with nothing logged", () => {
+  const walk = { ...activity, id: "walk", name: "Walk", period: "week", target: 3, createdAt: +local(2026, 11, 30) };
+  const logs = [log("1", walk.id, 3, local(2026, 12, 2))];
+  assert.deepEqual(missedDayStreaks(walk, logs, local(2026, 12, 9, 12)), { current: 6, longest: 6 });
+  assert.deepEqual(missedDayStreaks(walk, logs, local(2026, 12, 14, 12)), { current: 11, longest: 11 });
+});
+
+test("gap streaks use the requested time zone rather than the runtime zone", () => {
+  const timeZone = "America/Los_Angeles";
+  const now = new Date("2026-12-25T07:30:00Z");
+  const water = { ...activity, createdAt: Date.parse("2026-12-20T20:00:00Z") };
+  const logs = [log("1", water.id, 8, Date.parse("2026-12-24T07:30:00Z"))];
+  assert.equal(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now), "2026-12-24");
+  assert.deepEqual(missedDayStreaks(water, logs, now, timeZone), { current: 0, longest: 3 });
+  assert.deepEqual(periodBounds("day", now, timeZone), [new Date("2026-12-24T08:00:00Z"), new Date("2026-12-25T08:00:00Z")]);
+});
+
+test("logged week streaks count consecutive Monday weeks with at least one day logged", () => {
+  const water = { ...activity, createdAt: +local(2026, 11, 16) };
+  const logs = [
+    log("1", water.id, 1, local(2026, 11, 18)),
+    log("2", water.id, 1, local(2026, 11, 24)),
+    log("3", water.id, 1, local(2026, 12, 2)),
+    log("4", water.id, 1, local(2026, 12, 8)),
+  ];
+  assert.equal(loggedWeekStreak(water, logs, local(2026, 12, 10, 12)), 4);
+  assert.equal(loggedWeekStreak(water, logs.slice(0, 3), local(2026, 12, 10, 12)), 3);
+  assert.equal(loggedWeekStreak(water, [logs[0], logs[2], logs[3]], local(2026, 12, 10, 12)), 2);
 });
 
 test("manual entries parse local time and reject invalid dates and skipped DST times", () => {
