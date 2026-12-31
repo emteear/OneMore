@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test checks.mjs",
+    "test": "node --test checks.mjs strava.test.mjs",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

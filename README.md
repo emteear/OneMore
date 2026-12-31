@@ -40,6 +40,53 @@ OneMore saves locally first and uploads a copy to your Cloudflare Worker while t
 
 Turning off automatic backup stops future uploads; it doesn’t delete the cloud copy. The Worker stores the latest copy only. Its tests run with `npm test` from `worker/` after `npm ci`.
 
+## Personal MCP server
+
+The same Cloudflare Worker is a personal MCP server. It keeps the OneMore tools, uses stateless Streamable HTTP at `/{MCP_READ_KEY}/mcp`, and can add other integrations beside OneMore. ChatGPT, Claude, and Cursor all connect with that URL and **None** / no extra MCP authentication, because the read key is already in the path. Treat the full URL as a password.
+
+- **ChatGPT:** Plugins → **+** → **Add custom MCP server**.
+- **Claude:** Customize → Connectors → **+** → **Add custom connector**.
+- **Cursor:** add the URL under `mcpServers` in `.cursor/mcp.json` or `~/.cursor/mcp.json`.
+
+OneMore tools stay `get_activity` and `get_activity_stats`. Strava tools are listed below.
+
+### Strava
+
+Strava access is optional. OneMore MCP keeps working if you skip this section.
+
+1. Open [Strava API settings](https://www.strava.com/settings/api) and create an application. A Strava subscription is required to register an app. New apps start in single-player mode, which is enough for your own account.
+2. Set **Authorization Callback Domain** to the Worker hostname only, for example `shy-butterfly-1b9b.your-subdomain.workers.dev`. Do not include `https://` or a path.
+3. Copy the Client ID and Client Secret. Store both as Worker secrets; do not put them in `wrangler.jsonc`, the OneMore app, or chat:
+
+   ```sh
+   cd worker
+   npx wrangler secret put STRAVA_CLIENT_ID
+   npx wrangler secret put STRAVA_CLIENT_SECRET
+   ```
+
+4. Deploy with `npm run deploy`. The first deploy creates a SQLite Durable Object that stores Strava tokens and serializes refresh. That stays on the Workers free plan for personal use.
+5. Open `https://YOUR-WORKER.workers.dev/YOUR-READ-KEY/strava` in a private browser window. Choose **Connect Strava**, approve access, and confirm the page shows your name. Use **Reauthorise** to grant access again, or **Disconnect** to revoke the stored tokens.
+
+The app requests the minimum read-only scopes `read` and `activity:read_all`. `activity:read_all` is needed for Only Me activities, privacy-zone data, and streams. Leave those boxes checked on the Strava consent screen. The callback URL registered with Strava is `https://YOUR-WORKER.workers.dev/strava/callback`.
+
+Access tokens expire after six hours. The Worker refreshes them automatically when they have one hour or less remaining, stores the rotated refresh token, and runs only one refresh at a time. Tokens and the client secret are never returned by MCP tools or written to logs. Observability stays off in `wrangler.jsonc`.
+
+Ask the assistant to use:
+
+| Tool | Purpose |
+| --- | --- |
+| `strava_get_athlete` | Connected athlete profile |
+| `strava_get_activities` | Paginated activities. Optional `after` / `before` ISO dates, `sportType` such as `Run` or `Ride`, `page`, and `perPage` (max 200) |
+| `strava_get_activity` | One activity by ID, including laps when present |
+| `strava_get_stats` | Recent (4 weeks), year-to-date, and all-time ride, run, and swim totals |
+| `strava_get_activity_streams` | Time series for one activity. Defaults to time, distance, elevation, pace, heart rate, and cadence |
+
+Distances are metres, elevation is metres, times are seconds, speed is metres per second, heart rate is bpm, and cadence is rpm. Stream pace is seconds per kilometre. Activity IDs are strings. `strava_get_stats` follows Strava’s rule and includes only activities visible to Everyone. If Strava returns HTTP 429, the tool reports the rate limit and a retry delay. Default read limits are 100 requests per 15 minutes and 1,000 per day.
+
+The Worker currently calls `https://www.strava.com/api/v3` and sends the access token in the `Authorization` header. Strava’s new API host is scheduled to become available on 4 January 2027; keep using the documented v3 paths until you switch the base URL.
+
+For local Worker development, put the same secret names in `worker/.dev.vars`. That file is gitignored.
+
 ## Run locally
 
 ```sh

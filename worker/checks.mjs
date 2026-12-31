@@ -3,7 +3,8 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { uploadWorker } from "../auto-backup.js";
-import worker, { activityStats } from "./index.js";
+import worker from "./app.js";
+import { activityStats } from "./onemore.js";
 
 const origin = "https://onemore.example.com";
 const readKey = "a".repeat(64);
@@ -51,9 +52,13 @@ test("the MCP client can discover a read-only tool and run the connection probe 
   try {
     await client.connect(new StreamableHTTPClientTransport(new URL(`${origin}/${readKey}/mcp`), { fetch: request }));
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name), ["get_activity", "get_activity_stats"]);
+    assert.deepEqual(tools.map(({ name }) => name), [
+      "get_activity", "get_activity_stats",
+      "strava_get_athlete", "strava_get_activities", "strava_get_activity", "strava_get_stats", "strava_get_activity_streams",
+    ]);
     assert.equal(tools[0].annotations.readOnlyHint, true);
     assert.equal(tools[1].annotations.readOnlyHint, true);
+    assert.equal(tools.find(({ name }) => name === "strava_get_athlete").annotations.readOnlyHint, true);
     const result = await client.callTool({ name: "get_activity", arguments: {} });
     assert.equal(result.structuredContent.connectionProbe, "mcp-orchid-51283");
     const stats = await client.callTool({ name: "get_activity_stats", arguments: {} });
